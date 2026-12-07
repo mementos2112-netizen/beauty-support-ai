@@ -2,7 +2,7 @@ import "server-only";
 import { ChatTurn, EscalationTicket, OrderSummary, StoreConfig } from "@/types/sa-types";
 
 // gemini-2.5-flash is deprecated and returns 404 NOT_FOUND for keys that never used it.
-const DEFAULT_GEMINI_MODEL = "gemini-3.6-flash";
+const DEFAULT_GEMINI_MODEL = "gemini-flash-latest";
 const FALLBACK_GEMINI_MODEL = "gemini-flash-latest";
 const GEMINI_API_BASE = "https://generativelanguage.googleapis.com/v1beta";
 const GEMINI_TIMEOUT_MS = 15_000;
