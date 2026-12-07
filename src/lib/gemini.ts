@@ -1,9 +1,18 @@
 import "server-only";
 import { ChatTurn, EscalationTicket, OrderSummary, StoreConfig } from "@/types/sa-types";
 
-export const GEMINI_MODEL = "gemini-2.5-flash";
-const GEMINI_ENDPOINT = `https://generativelanguage.googleapis.com/v1beta/models/${GEMINI_MODEL}:generateContent`;
+// gemini-2.5-flash is deprecated and returns 404 NOT_FOUND for keys that never used it.
+const DEFAULT_GEMINI_MODEL = "gemini-3.6-flash";
+const FALLBACK_GEMINI_MODEL = "gemini-flash-latest";
+const GEMINI_API_BASE = "https://generativelanguage.googleapis.com/v1beta";
 const GEMINI_TIMEOUT_MS = 15_000;
+const MAX_ERROR_BODY_CHARS = 2_000;
+
+export const GEMINI_MODEL = process.env.GEMINI_MODEL?.trim().replace(/^models\//, "") || DEFAULT_GEMINI_MODEL;
+
+function geminiEndpoint(model: string): string {
+  return `${GEMINI_API_BASE}/models/${encodeURIComponent(model)}:generateContent`;
+}
 
 // GEMNI_KEY is the (misspelled) name the key was saved under in this Vercel project.
 const GEMINI_KEY_ENV_NAMES = ["GEMINI_API_KEY", "GOOGLE_GENERATIVE_AI_API_KEY", "GEMNI_KEY"] as const;
@@ -16,16 +25,28 @@ export function resolveGeminiApiKey(): { apiKey: string; envName: string } | nul
   return null;
 }
 
+export interface GeminiUpstreamError {
+  model: string;
+  status: number;
+  body: string;
+}
+
 export interface GeminiStatus {
   outcome: "success" | "fallback";
   reason?: string;
+  model?: string;
+  upstreamError?: GeminiUpstreamError;
   at: string;
 }
 
 let lastGeminiStatus: GeminiStatus | null = null;
 
-export function recordGeminiStatus(outcome: GeminiStatus["outcome"], reason?: string) {
-  lastGeminiStatus = { outcome, reason, at: new Date().toISOString() };
+export function recordGeminiStatus(
+  outcome: GeminiStatus["outcome"],
+  reason?: string,
+  extra: Pick<GeminiStatus, "model" | "upstreamError"> = {},
+) {
+  lastGeminiStatus = { outcome, reason, ...extra, at: new Date().toISOString() };
 }
 
 export function getLastGeminiStatus(): GeminiStatus | null {
@@ -52,7 +73,11 @@ export interface GeminiReplyInput {
 }
 
 export class GeminiError extends Error {
-  constructor(message: string, readonly status?: number) {
+  constructor(
+    message: string,
+    readonly status?: number,
+    readonly upstream?: GeminiUpstreamError,
+  ) {
     super(message);
     this.name = "GeminiError";
   }
@@ -113,35 +138,55 @@ function buildContents(history: ChatTurn[], message: string): GeminiContent[] {
   return contents;
 }
 
-export async function generateGeminiReply(input: GeminiReplyInput): Promise<string> {
-  const res = await fetch(GEMINI_ENDPOINT, {
+async function callGemini(model: string, input: GeminiReplyInput, payload: string): Promise<GeminiResponse> {
+  const res = await fetch(geminiEndpoint(model), {
     method: "POST",
     headers: {
       "Content-Type": "application/json",
       "x-goog-api-key": input.apiKey,
     },
-    body: JSON.stringify({
-      systemInstruction: { parts: [{ text: buildSystemInstruction(input) }] },
-      contents: buildContents(input.history, input.message),
-      generationConfig: {
-        temperature: 0.4,
-        maxOutputTokens: 600,
-        thinkingConfig: { thinkingBudget: 0 },
-      },
-    }),
+    body: payload,
     signal: AbortSignal.timeout(GEMINI_TIMEOUT_MS),
     cache: "no-store",
   });
 
   if (!res.ok) {
-    const detail = await res
-      .json()
-      .then((body: { error?: { status?: string; message?: string } }) => body.error?.status ?? body.error?.message ?? "")
-      .catch(() => "");
-    throw new GeminiError(`Gemini request failed with status ${res.status}${detail ? ` (${String(detail).slice(0, 120)})` : ""}`, res.status);
+    const rawBody = await res.text().catch(() => "");
+    const body = rawBody.split(input.apiKey).join("[redacted]").slice(0, MAX_ERROR_BODY_CHARS);
+    let statusLabel = "";
+    try {
+      const parsed = JSON.parse(rawBody) as { error?: { status?: string } };
+      statusLabel = parsed.error?.status ?? "";
+    } catch {}
+    throw new GeminiError(
+      `Gemini request to ${model} failed with status ${res.status}${statusLabel ? ` (${statusLabel})` : ""}`,
+      res.status,
+      { model, status: res.status, body },
+    );
   }
 
-  const data = (await res.json()) as GeminiResponse;
+  return (await res.json()) as GeminiResponse;
+}
+
+export async function generateGeminiReply(input: GeminiReplyInput): Promise<{ text: string; model: string }> {
+  const payload = JSON.stringify({
+    systemInstruction: { parts: [{ text: buildSystemInstruction(input) }] },
+    contents: buildContents(input.history, input.message),
+    generationConfig: {
+      temperature: 0.4,
+      maxOutputTokens: 1024,
+    },
+  });
+
+  let model = GEMINI_MODEL;
+  let data: GeminiResponse;
+  try {
+    data = await callGemini(model, input, payload);
+  } catch (error) {
+    if (!(error instanceof GeminiError) || error.status !== 404 || model === FALLBACK_GEMINI_MODEL) throw error;
+    model = FALLBACK_GEMINI_MODEL;
+    data = await callGemini(model, input, payload);
+  }
   if (data.promptFeedback?.blockReason) {
     throw new GeminiError(`Gemini blocked the prompt: ${data.promptFeedback.blockReason}`);
   }
@@ -155,5 +200,5 @@ export async function generateGeminiReply(input: GeminiReplyInput): Promise<stri
     throw new GeminiError(`Gemini returned an empty reply (${data.candidates?.[0]?.finishReason ?? "unknown"})`);
   }
 
-  return text;
+  return { text, model };
 }

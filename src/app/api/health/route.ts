@@ -9,6 +9,8 @@ export async function GET() {
     process.env.SHOPIFY_STORE_DOMAIN && process.env.SHOPIFY_ADMIN_ACCESS_TOKEN
   );
 
+  const lastResult = getLastGeminiStatus();
+
   return NextResponse.json({
     status: "ok",
     mode: gemini && hasShopify ? "live" : "sandbox",
@@ -19,7 +21,8 @@ export async function GET() {
     gemini: {
       model: GEMINI_MODEL,
       keySource: gemini?.envName ?? null,
-      lastResult: getLastGeminiStatus(),
+      lastResult,
+      upstreamError: lastResult?.outcome === "fallback" ? (lastResult.upstreamError ?? null) : null,
     },
     timestamp: new Date().toISOString(),
   });
