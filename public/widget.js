@@ -1,1 +1,51 @@
-(function () { if (window.__BEAUTY_SUPPORT_AI_LOADED__) return; window.__BEAUTY_SUPPORT_AI_LOADED__ = true; const script = document.currentScript; const storeName = script?.getAttribute("data-store-name") || "Beauty Support AI"; const accent = script?.getAttribute("data-accent") || "#b85d79"; const baseUrl = script?.getAttribute("data-api-base") || window.location.origin; const container = document.createElement("div"); container.id = "beauty-support-ai-embed"; container.innerHTML = ` <style> #bsai-btn { position: fixed; bottom: 20px; right: 20px; z-index: 99999; background: ${accent}; color: #fff; border: none; border-radius: 999px; padding: 12px 18px; font-family: system-ui, sans-serif; font-size: 14px; font-weight: 600; cursor: pointer; box-shadow: 0 10px 25px rgba(0,0,0,.18); } #bsai-panel { display: none; position: fixed; bottom: 76px; right: 20px; z-index: 99999; width: 350px; max-width: calc(100vw - 32px); background: #fff; border-radius: 16px; border: 1px solid #e5e7eb; overflow: hidden; box-shadow: 0 20px 45px rgba(0,0,0,.22); font-family: system-ui, sans-serif; } #bsai-panel.open { display: flex; flex-direction: column; } #bsai-head { background: ${accent}; color: #fff; padding: 14px 16px; font-weight: 600; } #bsai-msgs { padding: 12px; height: 260px; overflow-y: auto; display: flex; flex-direction: column; gap: 8px; font-size: 13px; } .bsai-msg { padding: 9px 12px; border-radius: 12px; max-width: 85%; line-height: 1.4; white-space: pre-line; } .bsai-bot { background: #f3f4f6; color: #111827; align-self: flex-start; } .bsai-user { background: ${accent}; color: #fff; align-self: flex-end; } #bsai-form { display: flex; border-top: 1px solid #e5e7eb; } #bsai-input { flex: 1; border: none; padding: 11px 12px; font-size: 13px; outline: none; } #bsai-send { background: ${accent}; color: #fff; border: none; padding: 0 14px; font-weight: 600; cursor: pointer; } </style> <button id="bsai-btn" type="button">Chat with ${storeName}</button> <div id="bsai-panel" role="dialog" aria-label="${storeName} Support"> <div id="bsai-head">${storeName} Support</div> <div id="bsai-msgs"> <div class="bsai-msg bsai-bot">Hi! Ask about an order (#AB-1042) or skincare routine.</div> </div> <form id="bsai-form"> <input id="bsai-input" type="text" placeholder="Ask a question..." required /> <button id="bsai-send" type="submit">Send</button> </form> </div> `; document.body.appendChild(container); const btn = container.querySelector("#bsai-btn"); const panel = container.querySelector("#bsai-panel"); const msgs = container.querySelector("#bsai-msgs"); const form = container.querySelector("#bsai-form"); const input = container.querySelector("#bsai-input"); btn.addEventListener("click", () => panel.classList.toggle("open")); form.addEventListener("submit", async (e) => { e.preventDefault(); const text = input.value.trim(); if (!text) return; input.value = ""; const userEl = document.createElement("div"); userEl.className = "bsai-msg bsai-user"; userEl.textContent = text; msgs.appendChild(userEl); msgs.scrollTop = msgs.scrollHeight; try { const res = await fetch(`${baseUrl}/api/chat`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ message: text, store: { id: "embed", name: storeName, plan: "Growth", status: "Active", accentColor: accent, greeting: "", deflectionRate: "68%", monthlyConversations: 0, strictSafetyMode: true, }, }), }); const data = await res.json(); const botEl = document.createElement("div"); botEl.className = "bsai-msg bsai-bot"; botEl.textContent = data?.reply?.content || "Thanks for reaching out!"; msgs.appendChild(botEl); msgs.scrollTop = msgs.scrollHeight; } catch { const errEl = document.createElement("div"); errEl.className = "bsai-msg bsai-bot"; errEl.textContent = "Could not reach support server."; msgs.appendChild(errEl); } }); })();
+(function () {
+  if (window.__BEAUTY_SUPPORT_AI_LOADED__) return;
+  window.__BEAUTY_SUPPORT_AI_LOADED__ = true;
+
+  var script = document.currentScript;
+  var scriptOrigin = script && script.src ? new URL(script.src, window.location.href).origin : window.location.origin;
+  var baseUrl = (script && script.getAttribute("data-api-base")) || scriptOrigin;
+  var storeId = (script && script.getAttribute("data-store-id")) || "";
+  var storeName = (script && script.getAttribute("data-store-name")) || "Beauty Support AI";
+  var accentAttr = (script && script.getAttribute("data-accent")) || "";
+  var accent = /^#[0-9a-f]{6}$/i.test(accentAttr) ? accentAttr : "#b85d79";
+
+  var params = new URLSearchParams();
+  if (storeId) params.set("store", storeId);
+  params.set("name", storeName);
+  params.set("accent", accent);
+  var embedUrl = baseUrl.replace(/\/$/, "") + "/embed?" + params.toString();
+
+  var style = document.createElement("style");
+  style.textContent =
+    "#bsai-btn{position:fixed;bottom:20px;right:20px;z-index:2147483646;background:" + accent +
+    ";color:#fff;border:none;border-radius:999px;padding:12px 18px;font:600 14px system-ui,sans-serif;cursor:pointer;box-shadow:0 10px 25px rgba(0,0,0,.18)}" +
+    "#bsai-btn:focus-visible{outline:3px solid #111;outline-offset:2px}" +
+    "#bsai-frame{display:none;position:fixed;bottom:76px;right:20px;z-index:2147483647;width:370px;height:560px;max-width:calc(100vw - 32px);max-height:calc(100vh - 100px);border:1px solid #e5e7eb;border-radius:16px;background:#fff;box-shadow:0 20px 45px rgba(0,0,0,.22)}" +
+    "#bsai-frame.open{display:block}";
+  document.head.appendChild(style);
+
+  var btn = document.createElement("button");
+  btn.id = "bsai-btn";
+  btn.type = "button";
+  btn.setAttribute("aria-expanded", "false");
+  btn.setAttribute("aria-controls", "bsai-frame");
+  btn.textContent = "Chat with " + storeName;
+
+  var frame = null;
+  btn.addEventListener("click", function () {
+    if (!frame) {
+      frame = document.createElement("iframe");
+      frame.id = "bsai-frame";
+      frame.title = storeName + " support chat";
+      frame.src = embedUrl;
+      frame.setAttribute("allow", "clipboard-write");
+      document.body.appendChild(frame);
+    }
+    var open = frame.classList.toggle("open");
+    btn.setAttribute("aria-expanded", String(open));
+    btn.textContent = open ? "Close chat" : "Chat with " + storeName;
+  });
+
+  document.body.appendChild(btn);
+})();
