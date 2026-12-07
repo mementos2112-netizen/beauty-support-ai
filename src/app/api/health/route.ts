@@ -1,16 +1,16 @@
 import { NextResponse } from "next/server";
 
 export async function GET() {
-  const hasOpenAI = Boolean(process.env.OPENAI_API_KEY);
+  const hasGemini = Boolean(process.env.GEMINI_API_KEY?.trim());
   const hasShopify = Boolean(
     process.env.SHOPIFY_STORE_DOMAIN && process.env.SHOPIFY_ADMIN_ACCESS_TOKEN
   );
 
   return NextResponse.json({
     status: "ok",
-    mode: hasOpenAI && hasShopify ? "live" : "sandbox",
+    mode: hasGemini && hasShopify ? "live" : "sandbox",
     integrations: {
-      openai: hasOpenAI ? "configured" : "sandbox",
+      gemini: hasGemini ? "configured" : "sandbox",
       shopify: hasShopify ? "configured" : "sandbox",
     },
     timestamp: new Date().toISOString(),

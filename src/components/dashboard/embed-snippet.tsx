@@ -8,7 +8,7 @@ const WIDGET_ORIGIN = "https://beauty-support-ai.vercel.app";
 
 export function EmbedSnippet({ store }: { store: StoreConfig }) {
   const [copied, setCopied] = useState(false);
-  const snippet = `<script src="${WIDGET_ORIGIN}/widget.js" data-store-name="${store.name}" data-accent="${store.accentColor}" defer></script>`;
+  const snippet = `<script src="${WIDGET_ORIGIN}/widget.js" data-store-id="${store.id}" data-store-name="${store.name}" data-accent="${store.accentColor}" defer></script>`;
 
   async function copySnippet() {
     try {
