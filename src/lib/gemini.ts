@@ -1,12 +1,15 @@
 import "server-only";
 import { ChatTurn, EscalationTicket, OrderSummary, StoreConfig } from "@/types/sa-types";
 
-// gemini-2.5-flash is deprecated and returns 404 NOT_FOUND for keys that never used it.
-const DEFAULT_GEMINI_MODEL = "gemini-3.6-flash";
-const FALLBACK_GEMINI_MODEL = "gemini-flash-latest";
+// Alias that always resolves to the current Flash model, so no request is wasted on a 404.
+const DEFAULT_GEMINI_MODEL = "gemini-flash-latest";
 const GEMINI_API_BASE = "https://generativelanguage.googleapis.com/v1beta";
-const GEMINI_TIMEOUT_MS = 15_000;
+const GEMINI_TIMEOUT_MS = 20_000;
 const MAX_ERROR_BODY_CHARS = 2_000;
+// Thinking tokens count against maxOutputTokens; a low cap leaves longer follow-ups with MAX_TOKENS and no text.
+const MAX_OUTPUT_TOKENS = 8_192;
+const RETRYABLE_STATUSES = new Set([429, 500, 503]);
+const MAX_RETRY_DELAY_MS = 3_000;
 
 export const GEMINI_MODEL = process.env.GEMINI_MODEL?.trim().replace(/^models\//, "") || DEFAULT_GEMINI_MODEL;
 
@@ -36,6 +39,8 @@ export interface GeminiStatus {
   reason?: string;
   model?: string;
   upstreamError?: GeminiUpstreamError;
+  historyTurns?: number;
+  finishReason?: string;
   at: string;
 }
 
@@ -44,7 +49,7 @@ let lastGeminiStatus: GeminiStatus | null = null;
 export function recordGeminiStatus(
   outcome: GeminiStatus["outcome"],
   reason?: string,
-  extra: Pick<GeminiStatus, "model" | "upstreamError"> = {},
+  extra: Pick<GeminiStatus, "model" | "upstreamError" | "historyTurns" | "finishReason"> = {},
 ) {
   lastGeminiStatus = { outcome, reason, ...extra, at: new Date().toISOString() };
 }
@@ -59,7 +64,7 @@ interface GeminiContent {
 }
 
 interface GeminiResponse {
-  candidates?: { content?: { parts?: { text?: string }[] }; finishReason?: string }[];
+  candidates?: { content?: { parts?: { text?: string; thought?: boolean }[] }; finishReason?: string }[];
   promptFeedback?: { blockReason?: string };
 }
 
@@ -77,6 +82,7 @@ export class GeminiError extends Error {
     message: string,
     readonly status?: number,
     readonly upstream?: GeminiUpstreamError,
+    readonly finishReason?: string,
   ) {
     super(message);
     this.name = "GeminiError";
@@ -114,17 +120,19 @@ function buildSystemInstruction({ store, orderLookup, safetyTicket }: GeminiRepl
   return sections.join("\n\n");
 }
 
-function buildContents(history: ChatTurn[], message: string): GeminiContent[] {
+export function buildContents(history: ChatTurn[], message: string): GeminiContent[] {
   const contents: GeminiContent[] = [];
 
   for (const turn of history) {
+    const text = typeof turn.content === "string" ? turn.content.trim() : "";
+    if (!text) continue;
     const role = turn.role === "user" ? "user" : "model";
     if (contents.length === 0 && role === "model") continue;
     const last = contents[contents.length - 1];
     if (last && last.role === role) {
-      last.parts[0].text += `\n\n${turn.content}`;
+      last.parts[0].text += `\n\n${text}`;
     } else {
-      contents.push({ role, parts: [{ text: turn.content }] });
+      contents.push({ role, parts: [{ text }] });
     }
   }
 
@@ -136,6 +144,22 @@ function buildContents(history: ChatTurn[], message: string): GeminiContent[] {
   }
 
   return contents;
+}
+
+function retryDelayMs(body: string, attempt: number): number {
+  const match = body.match(/"retryDelay"\s*:\s*"(\d+(?:\.\d+)?)s"/);
+  const suggested = match ? Number(match[1]) * 1000 : 600 * (attempt + 1);
+  return Math.min(suggested, MAX_RETRY_DELAY_MS);
+}
+
+async function callGeminiWithRetry(model: string, input: GeminiReplyInput, payload: string): Promise<GeminiResponse> {
+  try {
+    return await callGemini(model, input, payload);
+  } catch (error) {
+    if (!(error instanceof GeminiError) || !error.status || !RETRYABLE_STATUSES.has(error.status)) throw error;
+    await new Promise((resolve) => setTimeout(resolve, retryDelayMs(error.upstream?.body ?? "", 0)));
+    return callGemini(model, input, payload);
+  }
 }
 
 async function callGemini(model: string, input: GeminiReplyInput, payload: string): Promise<GeminiResponse> {
@@ -174,30 +198,38 @@ export async function generateGeminiReply(input: GeminiReplyInput): Promise<{ te
     contents: buildContents(input.history, input.message),
     generationConfig: {
       temperature: 0.4,
-      maxOutputTokens: 1024,
+      maxOutputTokens: MAX_OUTPUT_TOKENS,
     },
   });
 
   let model = GEMINI_MODEL;
   let data: GeminiResponse;
   try {
-    data = await callGemini(model, input, payload);
+    data = await callGeminiWithRetry(model, input, payload);
   } catch (error) {
-    if (!(error instanceof GeminiError) || error.status !== 404 || model === FALLBACK_GEMINI_MODEL) throw error;
-    model = FALLBACK_GEMINI_MODEL;
-    data = await callGemini(model, input, payload);
+    // Only a custom GEMINI_MODEL override can 404; recover with the default alias.
+    if (!(error instanceof GeminiError) || error.status !== 404 || model === DEFAULT_GEMINI_MODEL) throw error;
+    model = DEFAULT_GEMINI_MODEL;
+    data = await callGeminiWithRetry(model, input, payload);
   }
   if (data.promptFeedback?.blockReason) {
     throw new GeminiError(`Gemini blocked the prompt: ${data.promptFeedback.blockReason}`);
   }
 
-  const text = (data.candidates?.[0]?.content?.parts ?? [])
+  const candidate = data.candidates?.[0];
+  const text = (candidate?.content?.parts ?? [])
+    .filter((part) => !part.thought)
     .map((part) => part.text ?? "")
     .join("")
     .trim();
 
   if (!text) {
-    throw new GeminiError(`Gemini returned an empty reply (${data.candidates?.[0]?.finishReason ?? "unknown"})`);
+    const finishReason = candidate?.finishReason ?? "unknown";
+    throw new GeminiError(`Gemini returned an empty reply (${finishReason})`, undefined, {
+      model,
+      status: 200,
+      body: JSON.stringify(data).slice(0, MAX_ERROR_BODY_CHARS),
+    }, finishReason);
   }
 
   return { text, model };

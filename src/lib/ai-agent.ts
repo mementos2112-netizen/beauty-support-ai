@@ -109,7 +109,7 @@ export async function runSupportAgent(message: string, history: ChatTurn[], stor
 
     const { text: content, model } = await generateGeminiReply({ apiKey, message, history, store, orderLookup, safetyTicket });
     toolTrace.push(model);
-    recordGeminiStatus("success", undefined, { model });
+    recordGeminiStatus("success", undefined, { model, historyTurns: history.length });
 
     return {
       role: "assistant",
@@ -120,7 +120,12 @@ export async function runSupportAgent(message: string, history: ChatTurn[], stor
   } catch (err) {
     const reason = err instanceof Error ? err.message : String(err);
     const upstreamError = err instanceof GeminiError ? err.upstream : undefined;
-    recordGeminiStatus("fallback", reason, { model: upstreamError?.model ?? GEMINI_MODEL, upstreamError });
+    recordGeminiStatus("fallback", reason, {
+      model: upstreamError?.model ?? GEMINI_MODEL,
+      upstreamError,
+      historyTurns: history.length,
+      finishReason: err instanceof GeminiError ? err.finishReason : undefined,
+    });
     console.warn("Gemini unavailable, using sandboxResponder():", reason);
     return sandboxResponder(message, store);
   }
