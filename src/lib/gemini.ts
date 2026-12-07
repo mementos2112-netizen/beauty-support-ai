@@ -5,6 +5,33 @@ export const GEMINI_MODEL = "gemini-2.5-flash";
 const GEMINI_ENDPOINT = `https://generativelanguage.googleapis.com/v1beta/models/${GEMINI_MODEL}:generateContent`;
 const GEMINI_TIMEOUT_MS = 15_000;
 
+// GEMNI_KEY is the (misspelled) name the key was saved under in this Vercel project.
+const GEMINI_KEY_ENV_NAMES = ["GEMINI_API_KEY", "GOOGLE_GENERATIVE_AI_API_KEY", "GEMNI_KEY"] as const;
+
+export function resolveGeminiApiKey(): { apiKey: string; envName: string } | null {
+  for (const envName of GEMINI_KEY_ENV_NAMES) {
+    const apiKey = process.env[envName]?.trim().replace(/^["']|["']$/g, "").trim();
+    if (apiKey) return { apiKey, envName };
+  }
+  return null;
+}
+
+export interface GeminiStatus {
+  outcome: "success" | "fallback";
+  reason?: string;
+  at: string;
+}
+
+let lastGeminiStatus: GeminiStatus | null = null;
+
+export function recordGeminiStatus(outcome: GeminiStatus["outcome"], reason?: string) {
+  lastGeminiStatus = { outcome, reason, at: new Date().toISOString() };
+}
+
+export function getLastGeminiStatus(): GeminiStatus | null {
+  return lastGeminiStatus;
+}
+
 interface GeminiContent {
   role: "user" | "model";
   parts: { text: string }[];
@@ -107,7 +134,11 @@ export async function generateGeminiReply(input: GeminiReplyInput): Promise<stri
   });
 
   if (!res.ok) {
-    throw new GeminiError(`Gemini request failed with status ${res.status}`, res.status);
+    const detail = await res
+      .json()
+      .then((body: { error?: { status?: string; message?: string } }) => body.error?.status ?? body.error?.message ?? "")
+      .catch(() => "");
+    throw new GeminiError(`Gemini request failed with status ${res.status}${detail ? ` (${String(detail).slice(0, 120)})` : ""}`, res.status);
   }
 
   const data = (await res.json()) as GeminiResponse;

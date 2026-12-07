@@ -1,6 +1,6 @@
 import "server-only";
 import { ChatTurn, EscalationTicket, OrderSummary, StoreConfig } from "@/types/sa-types";
-import { GEMINI_MODEL, generateGeminiReply } from "./gemini";
+import { GEMINI_MODEL, generateGeminiReply, recordGeminiStatus, resolveGeminiApiKey } from "./gemini";
 import { lookupOrder } from "./shopify";
 
 const ORDER_CODE = /#?([a-z]{2}-\d{4})/i;
@@ -85,10 +85,12 @@ export async function sandboxResponder(message: string, store: StoreConfig): Pro
 }
 
 export async function runSupportAgent(message: string, history: ChatTurn[], store: StoreConfig): Promise<ChatTurn> {
-  const apiKey = process.env.GEMINI_API_KEY?.trim();
-  if (!apiKey) {
+  const resolved = resolveGeminiApiKey();
+  if (!resolved) {
+    recordGeminiStatus("fallback", "missing_api_key");
     return sandboxResponder(message, store);
   }
+  const { apiKey } = resolved;
 
   try {
     const toolTrace: string[] = [];
@@ -107,6 +109,7 @@ export async function runSupportAgent(message: string, history: ChatTurn[], stor
 
     const content = await generateGeminiReply({ apiKey, message, history, store, orderLookup, safetyTicket });
     toolTrace.push(GEMINI_MODEL);
+    recordGeminiStatus("success");
 
     return {
       role: "assistant",
@@ -115,7 +118,9 @@ export async function runSupportAgent(message: string, history: ChatTurn[], stor
       escalationCreated: safetyTicket ?? undefined,
     };
   } catch (err) {
-    console.warn("Gemini unavailable, using sandboxResponder():", err instanceof Error ? err.message : err);
+    const reason = err instanceof Error ? err.message : String(err);
+    recordGeminiStatus("fallback", reason);
+    console.warn("Gemini unavailable, using sandboxResponder():", reason);
     return sandboxResponder(message, store);
   }
 }
